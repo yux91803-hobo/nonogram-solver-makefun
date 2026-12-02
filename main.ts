@@ -198,7 +198,11 @@ function luby(i: number): number {
   return 1 << seq;
 }
 
-function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conflicts: number } {
+function solvePuzzle(
+  pz: Puzzle,
+  maxConflicts: number,
+  maxProps: number,
+): { grid: Uint8Array; conflicts: number; props: number } {
   const { W, H, rows, cols } = pz;
   const N = W * H;
   const rowMin = rows.map((c) => {
@@ -277,10 +281,10 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
     return true;
   };
 
-  runDP();
+  if (!runDP()) return { grid, conflicts: 0, props: 0 };
   let unkInit = 0;
   for (let i = 0; i < N; i++) if (grid[i] === UNKNOWN) unkInit++;
-  if (unkInit === 0) return { grid, conflicts: 0 };
+  if (unkInit === 0) return { grid, conflicts: 0, props: 0 };
 
   let nextVar = N;
   const rowMeta: LineMeta[] = [];
@@ -335,7 +339,6 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
   const vNext = new Int32Array(nVars).fill(-1);
   const vStamp = new Int32Array(nVars);
   let vHead = -1;
-  let vTail = -1;
   let vSearch = -1;
   let vTick = 0;
 
@@ -459,49 +462,50 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
     return -1;
   };
 
+  const clauseTmp: number[] = [];
   const addClause = (lits: number[]): boolean => {
     if (unsat) return false;
-    const tmp: number[] = [];
+    clauseTmp.length = 0;
     for (let i = 0; i < lits.length; i++) {
       const l = lits[i]!;
       const lv = lval[l]!;
       if (lv > 0) return true;
       if (lv < 0) continue;
       let dup = false;
-      for (let j = 0; j < tmp.length; j++) {
-        if (tmp[j] === l) {
+      for (let j = 0; j < clauseTmp.length; j++) {
+        if (clauseTmp[j] === l) {
           dup = true;
           break;
         }
-        if (tmp[j] === (l ^ 1)) return true;
+        if (clauseTmp[j] === (l ^ 1)) return true;
       }
-      if (!dup) tmp.push(l);
+      if (!dup) clauseTmp.push(l);
     }
-    if (tmp.length === 0) {
+    if (clauseTmp.length === 0) {
       unsat = true;
       return false;
     }
-    if (tmp.length === 1) {
-      assign(tmp[0]!, -1);
+    if (clauseTmp.length === 1) {
+      assign(clauseTmp[0]!, -1);
       if (propagate() !== -1) {
         unsat = true;
         return false;
       }
       return true;
     }
-    if (tmp.length === 2) {
-      addBinDedup(tmp[0]!, tmp[1]!);
+    if (clauseTmp.length === 2) {
+      addBinDedup(clauseTmp[0]!, clauseTmp[1]!);
       return true;
     }
     const c = poolTop;
-    ensurePool(tmp.length + 2);
-    pool[c] = tmp.length;
+    ensurePool(clauseTmp.length + 2);
+    pool[c] = clauseTmp.length;
     pool[c + 1] = 0;
-    for (let i = 0; i < tmp.length; i++) pool[c + 2 + i] = tmp[i]!;
-    poolTop += tmp.length + 2;
+    for (let i = 0; i < clauseTmp.length; i++) pool[c + 2 + i] = clauseTmp[i]!;
+    poolTop += clauseTmp.length + 2;
     origClauses.push(c);
-    watches[tmp[0]! ^ 1]!.push(c, tmp[1]!);
-    watches[tmp[1]! ^ 1]!.push(c, tmp[0]!);
+    watches[clauseTmp[0]! ^ 1]!.push(c, clauseTmp[1]!);
+    watches[clauseTmp[1]! ^ 1]!.push(c, clauseTmp[0]!);
     return true;
   };
 
@@ -510,10 +514,15 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
     else if (grid[i] === EMPTY) assign((i << 1) | 1, -1);
   }
 
+  const add3Tmp: number[] = [];
   const encodeLine = (meta: LineMeta, L: number, cellVarFn: (x: number) => number): void => {
     const { clue, k, minPos, slack, base } = meta;
     if (k === 0) {
-      for (let x = 0; x < L; x++) addClause([(cellVarFn(x) << 1) | 1]);
+      for (let x = 0; x < L; x++) {
+        add3Tmp.length = 0;
+        add3Tmp.push((cellVarFn(x) << 1) | 1);
+        addClause(add3Tmp);
+      }
       return;
     }
     const geLit = (j: number, d: number): number =>
@@ -521,17 +530,25 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
     const neg = (l: number): number => (l === -1 ? -2 : l === -2 ? -1 : l ^ 1);
     const add3 = (a: number, b: number, c: number): void => {
       if (a === -2 || b === -2 || c === -2) return;
-      const arr: number[] = [];
-      if (a !== -1) arr.push(a);
-      if (b !== -1) arr.push(b);
-      if (c !== -1) arr.push(c);
-      addClause(arr);
+      add3Tmp.length = 0;
+      if (a !== -1) add3Tmp.push(a);
+      if (b !== -1) add3Tmp.push(b);
+      if (c !== -1) add3Tmp.push(c);
+      addClause(add3Tmp);
     };
     for (let j = 0; j < k; j++) {
-      for (let d = 1; d < slack; d++) addClause([neg(geLit(j, d + 1)), geLit(j, d)]);
+      for (let d = 1; d < slack; d++) {
+        add3Tmp.length = 0;
+        add3Tmp.push(neg(geLit(j, d + 1)), geLit(j, d));
+        addClause(add3Tmp);
+      }
     }
     for (let j = 0; j < k - 1; j++) {
-      for (let d = 1; d <= slack; d++) addClause([neg(geLit(j, d)), geLit(j + 1, d)]);
+      for (let d = 1; d <= slack; d++) {
+        add3Tmp.length = 0;
+        add3Tmp.push(neg(geLit(j, d)), geLit(j + 1, d));
+        addClause(add3Tmp);
+      }
     }
     for (let j = 0; j < k; j++) {
       const len = clue[j]!;
@@ -582,14 +599,28 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
     const n = vNext[v]!;
     if (p !== -1) vNext[p] = n;
     if (n !== -1) vPrev[n] = p;
-    else vTail = p;
     vPrev[v] = -1;
     vNext[v] = vHead;
     if (vHead !== -1) vPrev[vHead] = v;
-    else vTail = v;
     vHead = v;
     vStamp[v] = ++vTick;
     if (lval[v << 1] === 0) vSearch = v;
+  };
+
+  const syncBlock = (m: LineMeta, minD: Int32Array, maxD: Int32Array, j: number): void => {
+    const jb = m.base + j * m.slack;
+    while (minD[j]! < m.slack && lval[(jb + minD[j]!) << 1]! > 0) minD[j]!++;
+    while (maxD[j]! > 0 && lval[(jb + maxD[j]! - 1) << 1]! < 0) maxD[j]!--;
+  };
+  const syncBounds = (): void => {
+    for (let r = 0; r < H; r++) {
+      const m = rowMeta[r]!;
+      for (let j = 0; j < m.k; j++) syncBlock(m, rowMinD[r]!, rowMaxD[r]!, j);
+    }
+    for (let c = 0; c < W; c++) {
+      const m = colMeta[c]!;
+      for (let j = 0; j < m.k; j++) syncBlock(m, colMinD[c]!, colMaxD[c]!, j);
+    }
   };
 
   const satMark = new Int8Array(nVars);
@@ -597,7 +628,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
 
   const runProbe = (maxRounds: number, maxProbeProps: number): void => {
     backtrack(0);
-    const propsLimit = props + maxProbeProps;
+    const propsLimit = Math.min(maxProps, props + maxProbeProps);
     const dirtyR = new Uint8Array(H).fill(1);
     const dirtyC = new Uint8Array(W).fill(1);
     const markSince = (from: number): void => {
@@ -622,20 +653,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
         if (v > 0) grid[i] = FILLED;
         else if (v < 0) grid[i] = EMPTY;
       }
-      for (let r = 0; r < H; r++) {
-        const m = rowMeta[r]!;
-        for (let j = 0; j < m.k; j++) {
-          while (rowMinD[r]![j]! < m.slack && lval[(m.base + j * m.slack + rowMinD[r]![j]!) << 1]! > 0) rowMinD[r]![j]!++;
-          while (rowMaxD[r]![j]! > 0 && lval[(m.base + j * m.slack + rowMaxD[r]![j]! - 1) << 1]! < 0) rowMaxD[r]![j]!--;
-        }
-      }
-      for (let c = 0; c < W; c++) {
-        const m = colMeta[c]!;
-        for (let j = 0; j < m.k; j++) {
-          while (colMinD[c]![j]! < m.slack && lval[(m.base + j * m.slack + colMinD[c]![j]!) << 1]! > 0) colMinD[c]![j]!++;
-          while (colMaxD[c]![j]! > 0 && lval[(m.base + j * m.slack + colMaxD[c]![j]! - 1) << 1]! < 0) colMaxD[c]![j]!--;
-        }
-      }
+      syncBounds();
       if (!runDP()) {
         unsat = true;
         return;
@@ -772,8 +790,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
         if (!snapR[r] && !dirtyR[r]) continue;
         const m = rowMeta[r]!;
         for (let j = 0; j < m.k && !unsat && props < propsLimit; j++) {
-          while (rowMinD[r]![j]! < m.slack && lval[(m.base + j * m.slack + rowMinD[r]![j]!) << 1]! > 0) rowMinD[r]![j]!++;
-          while (rowMaxD[r]![j]! > 0 && lval[(m.base + j * m.slack + rowMaxD[r]![j]! - 1) << 1]! < 0) rowMaxD[r]![j]!--;
+          syncBlock(m, rowMinD[r]!, rowMaxD[r]!, j);
           const lo = rowMinD[r]![j]!;
           const hi = rowMaxD[r]![j]!;
           if (lo < hi) {
@@ -787,8 +804,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
         if (!snapC[c] && !dirtyC[c]) continue;
         const m = colMeta[c]!;
         for (let j = 0; j < m.k && !unsat && props < propsLimit; j++) {
-          while (colMinD[c]![j]! < m.slack && lval[(m.base + j * m.slack + colMinD[c]![j]!) << 1]! > 0) colMinD[c]![j]!++;
-          while (colMaxD[c]![j]! > 0 && lval[(m.base + j * m.slack + colMaxD[c]![j]! - 1) << 1]! < 0) colMaxD[c]![j]!--;
+          syncBlock(m, colMinD[c]!, colMaxD[c]!, j);
           const lo = colMinD[c]![j]!;
           const hi = colMaxD[c]![j]!;
           if (lo < hi) {
@@ -893,24 +909,20 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
     if (!unsat && propagate() !== -1) unsat = true;
   };
 
-  runProbe(6, 12_000_000);
+  runProbe(5, 8_000_000);
   simplifyLevel0();
 
-  const extractGrid = (fromTarget: boolean): Uint8Array => {
+  const extractGrid = (): Uint8Array => {
     const out = new Uint8Array(N);
-    for (let i = 0; i < N; i++) {
-      const lv = lval[i << 1]!;
-      if (lv > 0) out[i] = FILLED;
-      else if (lv < 0) out[i] = EMPTY;
-      else if (fromTarget) out[i] = targetPhase[i]! > 0 ? FILLED : EMPTY;
-      else out[i] = EMPTY;
-    }
+    for (let i = 0; i < N; i++) out[i] = lval[i << 1]! > 0 ? FILLED : EMPTY;
     return out;
   };
 
   let initUnk = 0;
   for (let i = 0; i < N; i++) if (lval[i << 1] === 0) initUnk++;
-  if (initUnk === 0 || unsat) return { grid: extractGrid(false), conflicts: 0 };
+  if (initUnk === 0 || unsat || maxConflicts <= 0 || props >= maxProps) {
+    return { grid: extractGrid(), conflicts: 0, props };
+  }
 
   // Tight-region initial VMTF priority ordering
   const varPri = new Float64Array(nVars);
@@ -964,18 +976,16 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
     vPrev[v] = -1;
     vNext[v] = vHead;
     if (vHead !== -1) vPrev[vHead] = v;
-    else vTail = v;
     vHead = v;
     vStamp[v] = ++vTick;
   }
   vSearch = vHead;
 
   const recenterPhases = (): void => {
+    syncBounds();
     for (let r = 0; r < H; r++) {
       const m = rowMeta[r]!;
       for (let j = 0; j < m.k; j++) {
-        while (rowMinD[r]![j]! < m.slack && lval[(m.base + j * m.slack + rowMinD[r]![j]!) << 1]! > 0) rowMinD[r]![j]!++;
-        while (rowMaxD[r]![j]! > 0 && lval[(m.base + j * m.slack + rowMaxD[r]![j]! - 1) << 1]! < 0) rowMaxD[r]![j]!--;
         const mid = (rowMinD[r]![j]! + rowMaxD[r]![j]!) * 0.5;
         for (let d = 1; d <= m.slack; d++) phase[m.base + j * m.slack + d - 1] = d <= mid ? 1 : -1;
       }
@@ -983,8 +993,6 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
     for (let c = 0; c < W; c++) {
       const m = colMeta[c]!;
       for (let j = 0; j < m.k; j++) {
-        while (colMinD[c]![j]! < m.slack && lval[(m.base + j * m.slack + colMinD[c]![j]!) << 1]! > 0) colMinD[c]![j]!++;
-        while (colMaxD[c]![j]! > 0 && lval[(m.base + j * m.slack + colMaxD[c]![j]! - 1) << 1]! < 0) colMaxD[c]![j]!--;
         const mid = (colMinD[c]![j]! + colMaxD[c]![j]!) * 0.5;
         for (let d = 1; d <= m.slack; d++) phase[m.base + j * m.slack + d - 1] = d <= mid ? 1 : -1;
       }
@@ -1107,7 +1115,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
     return lbd;
   };
 
-  const litRedundant = (lit: number): boolean => {
+  const litRedundant = (lit: number, absMask: number): boolean => {
     let top = 0;
     let tmpTop = 0;
     minStack[top++] = lit >>> 1;
@@ -1121,7 +1129,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
       if (r < -2) {
         const qv = (-r - 3) >>> 1;
         if (!seen[qv] && level[qv]! > 0) {
-          if (reason[qv] === -1) {
+          if (reason[qv] === -1 || (absMask & (1 << (level[qv]! & 31))) === 0) {
             for (let i = 0; i < tmpTop; i++) seen[minTmp[i]!] = 0;
             return false;
           }
@@ -1135,7 +1143,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
         for (let i = 1; i < clen; i++) {
           const qv = pool[base + i]! >>> 1;
           if (!seen[qv] && level[qv]! > 0) {
-            if (reason[qv] === -1) {
+            if (reason[qv] === -1 || (absMask & (1 << (level[qv]! & 31))) === 0) {
               for (let i2 = 0; i2 < tmpTop; i2++) seen[minTmp[i2]!] = 0;
               return false;
             }
@@ -1207,11 +1215,13 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
       confl = reason[p >>> 1]!;
     }
     learnt[0] = p ^ 1;
+    let absMask = 0;
+    for (let i = 1; i < learntLen; i++) absMask |= 1 << (level[learnt[i]! >>> 1]! & 31);
     let newLen = 1;
     let remCount = 0;
     for (let i = 1; i < learntLen; i++) {
       const lit = learnt[i]!;
-      if (!litRedundant(lit)) learnt[newLen++] = lit;
+      if (!litRedundant(lit, absMask)) learnt[newLen++] = lit;
       else removedBuf[remCount++] = lit >>> 1;
     }
     for (let i = 1; i < newLen; i++) seen[learnt[i]! >>> 1] = 0;
@@ -1262,7 +1272,8 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
 
   const reduceDB = (): void => {
     const locked = new Set<number>();
-    for (let i = 0; i < trailTop; i++) {
+    const start = dlevel === 0 ? trailTop : trailLim[0]!;
+    for (let i = start; i < trailTop; i++) {
       const r = reason[trail[i]! >>> 1]!;
       if (r >= 0) locked.add(r);
     }
@@ -1308,6 +1319,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
   let lastCheckLvl0 = trailTop;
   let hopCount = 0;
   let bestTrail = 0;
+  let bestCellTrail = 0;
   let solved = false;
 
   const p1End = Math.min(35000, Math.floor(maxConflicts * 0.55));
@@ -1315,6 +1327,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
   let lubyIdx = 0;
   let nextLuby = 0;
   let lastP2ProbeLvl0 = 0;
+  let lastP2ProbeConfl = 0;
   let lastP2ProgressConfl = 0;
   const bestCells = new Uint8Array(N);
   for (let i = 0; i < N; i++) {
@@ -1327,7 +1340,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
     if (confl !== -1) {
       conflicts++;
       conflSinceRestart++;
-      if (dlevel === 0 || conflicts >= maxConflicts) break;
+      if (dlevel === 0 || conflicts >= maxConflicts || props >= maxProps) break;
       const { learntLen, btLvl, lbd } = analyze(confl);
       fastEma = fastEma === 0 ? lbd : fastEma * 0.96875 + lbd * 0.03125;
       slowEma = slowEma === 0 ? lbd : slowEma * 0.999 + lbd * 0.001;
@@ -1361,21 +1374,22 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
 
       if (!phase2 && conflicts >= p1End) {
         phase2 = true;
-        runProbe(3, 6_000_000);
+        runProbe(2, 3_000_000);
         simplifyLevel0();
         lastP2ProbeLvl0 = trailTop;
+        lastP2ProbeConfl = conflicts;
         lastP2ProgressConfl = conflicts;
         lubyIdx = 0;
         nextLuby = conflicts + 512 * luby(0);
         conflSinceRestart = 0;
-        if (unsat) break;
+        if (unsat || props >= maxProps) break;
       }
 
       if (!phase2) {
         if (conflicts >= nextCheck) {
           const curLvl0 = dlevel === 0 ? trailTop : trailLim[0]!;
           if (curLvl0 > lastCheckLvl0 + 150) {
-            runProbe(2, 4_000_000);
+            runProbe(2, 2_000_000);
             simplifyLevel0();
             lastCheckLvl0 = trailTop;
           } else {
@@ -1386,7 +1400,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
           }
           nextCheck = conflicts + 2500;
           conflSinceRestart = 0;
-          if (unsat) break;
+          if (unsat || props >= maxProps) break;
         } else if (conflSinceRestart >= 30 && fastEma * 0.8 > slowEma) {
           let v = vSearch;
           while (v !== -1 && lval[v << 1] !== 0) v = vNext[v]!;
@@ -1407,17 +1421,19 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
         }
       } else {
         const curLvl0 = dlevel === 0 ? trailTop : trailLim[0]!;
-        if (curLvl0 >= lastP2ProbeLvl0 + 300) {
-          runProbe(2, 4_000_000);
+        if (curLvl0 >= lastP2ProbeLvl0 + 300 && conflicts >= lastP2ProbeConfl + 2500) {
+          runProbe(2, 2_000_000);
           simplifyLevel0();
           lastP2ProbeLvl0 = trailTop;
+          lastP2ProbeConfl = conflicts;
           lastP2ProgressConfl = conflicts;
           conflSinceRestart = 0;
-          if (unsat) break;
+          if (unsat || props >= maxProps) break;
         } else if (conflicts >= lastP2ProgressConfl + 12000) {
           hopCount++;
           hopToFreshRegion();
           recenterPhases();
+          targetPhase.set(phase);
           bestTrail = 0;
           lastP2ProgressConfl = conflicts;
           lubyIdx = 0;
@@ -1438,7 +1454,10 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
           const l = trail[i]!;
           targetPhase[l >>> 1] = l & 1 ? -1 : 1;
         }
-        for (let i = 0; i < N; i++) bestCells[i] = lval[i << 1]! > 0 ? FILLED : EMPTY;
+        if (trailTop > bestCellTrail) {
+          bestCellTrail = trailTop;
+          for (let i = 0; i < N; i++) bestCells[i] = lval[i << 1]! > 0 ? FILLED : EMPTY;
+        }
       }
       let v = vSearch;
       while (v !== -1 && lval[v << 1] !== 0) v = vNext[v]!;
@@ -1447,6 +1466,7 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
         solved = true;
         break;
       }
+      if (props >= maxProps) break;
       trailLim[dlevel] = trailTop;
       dlevel++;
       const ph = phase2 ? targetPhase[v]! : phase[v]!;
@@ -1454,8 +1474,8 @@ function solvePuzzle(pz: Puzzle, maxConflicts: number): { grid: Uint8Array; conf
     }
   }
 
-  if (solved) return { grid: extractGrid(false), conflicts };
-  return { grid: bestCells, conflicts };
+  if (solved) return { grid: extractGrid(), conflicts, props };
+  return { grid: bestCells, conflicts, props };
 }
 
 function formatGrid(grid: Uint8Array, W: number, H: number): string {
@@ -1472,26 +1492,45 @@ function formatGrid(grid: Uint8Array, W: number, H: number): string {
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-const ids = readdirSync(I).sort();
+const ids = readdirSync(I, { withFileTypes: true })
+  .filter((d) => d.isDirectory())
+  .map((d) => d.name)
+  .sort();
 const puzzles = ids.map((id) => parsePuzzle(id, readFileSync(join(I, id, 'puzzle.txt'), 'utf8')));
 
 let remLarge = 0;
 for (const pz of puzzles) if (pz.W * pz.H > 2500) remLarge++;
-let largeBudgetLeft = 160000;
+let conflLeft = 150_000;
+let propsLeft = 145_000_000;
 
 for (const pz of puzzles) {
   const N = pz.W * pz.H;
-  let budget: number;
+  let cBudget: number;
+  let pBudget: number;
   if (N > 2500) {
-    budget = Math.min(65000, Math.max(25000, largeBudgetLeft - (remLarge - 1) * 28000));
     remLarge--;
+    cBudget = Math.min(60_000, Math.max(0, conflLeft - remLarge * 26_000));
+    pBudget = Math.min(58_000_000, Math.max(0, propsLeft - remLarge * 26_000_000));
   } else if (N > 1000) {
-    budget = 25000;
+    cBudget = Math.min(20_000, Math.max(0, conflLeft - remLarge * 26_000));
+    pBudget = Math.min(18_000_000, Math.max(0, propsLeft - remLarge * 26_000_000));
   } else {
-    budget = 15000;
+    cBudget = Math.min(12_000, Math.max(0, conflLeft - remLarge * 26_000));
+    pBudget = Math.min(8_000_000, Math.max(0, propsLeft - remLarge * 26_000_000));
   }
-  const { grid, conflicts } = solvePuzzle(pz, budget);
-  if (N > 2500) largeBudgetLeft = Math.max(0, largeBudgetLeft - conflicts);
+  let grid: Uint8Array;
+  let usedConfl = 0;
+  let usedProps = 0;
+  try {
+    const res = solvePuzzle(pz, cBudget, pBudget);
+    grid = res.grid;
+    usedConfl = res.conflicts;
+    usedProps = res.props;
+  } catch {
+    grid = new Uint8Array(N);
+  }
+  conflLeft = Math.max(0, conflLeft - usedConfl);
+  propsLeft = Math.max(0, propsLeft - usedProps);
   mkdirSync(join(O, pz.id), { recursive: true });
   writeFileSync(join(O, pz.id, 'solution.txt'), formatGrid(grid, pz.W, pz.H));
 }
